@@ -254,6 +254,11 @@ namespace PDT.NecDisplay.EPI
 		{
 			var bytes = Encoding.GetEncoding(28591).GetBytes(args.Text);
 
+			// Too short to carry the source ID. A fragment like this shows up when a
+			// frame's checksum byte is 0x0D, which the gather treats as a delimiter.
+			if (bytes.Length < 4)
+				return;
+
 			if (bytes[3] == _ID + 0x40)
 			{
 				if (NecPowerFeedback.TryGetPowerIsOn(bytes, out var reportedOn))
@@ -264,7 +269,8 @@ namespace PDT.NecDisplay.EPI
 						PowerIsOnFeedback.FireUpdate();
 					}
 				}
-				else if (bytes.Length > 20 && (bytes[10] == 0x31 && bytes[11] == 0x31 && bytes[12] == 0x30 && bytes[13] == 0x36 ||
+				// The input value is read from bytes 14-23
+				else if (bytes.Length >= 24 && (bytes[10] == 0x31 && bytes[11] == 0x31 && bytes[12] == 0x30 && bytes[13] == 0x36 ||
 					bytes[10] == 0x30 && bytes[11] == 0x30 && bytes[12] == 0x36 && bytes[13] == 0x30))
 				{
 					// Compare the relevant portion of the response to the key for each input to find a match
@@ -543,6 +549,11 @@ namespace PDT.NecDisplay.EPI
             _pendingSwitch = switchInput;
 
             PowerOn();
+
+            // PowerOn refuses during a cool-down. Drop the request rather than
+            // leave it to run on some later power-on.
+            if (!_IsWarmingUp)
+                _pendingSwitch = null;
 		}
 
 		void SetVolume(ushort level)
