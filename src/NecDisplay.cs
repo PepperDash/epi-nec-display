@@ -90,6 +90,7 @@ namespace PDT.NecDisplay.EPI
 
 		bool _PowerIsOn;
 		bool _IsWarmingUp;
+		Action _pendingSwitch;
 		bool _IsCoolingDown;
 		ushort _VolumeLevel;
 		string _CurrentInput;
@@ -341,14 +342,20 @@ namespace PDT.NecDisplay.EPI
 
             AppendChecksumAndSend(PowerOnCmd);
 
-			// Fake power-up cycle; poll once it ends to pick up the real state
+			// Fake power-up cycle. When it ends, run the latest pending input switch
+			// (the input commands poll), or poll to pick up the real state.
 			WarmupTimer = new Timer(WarmupTime) { AutoReset = false };
 			WarmupTimer.Elapsed += (s, e) =>
 			{
                 this.LogInformation("Warmup complete");
 				_IsWarmingUp = false;
 				IsWarmingUpFeedback.FireUpdate();
-				Poll();
+
+				var pendingSwitch = System.Threading.Interlocked.Exchange(ref _pendingSwitch, null);
+				if (pendingSwitch != null)
+					pendingSwitch();
+				else
+					Poll();
 			};
 			WarmupTimer.Start();
 		}
@@ -522,31 +529,18 @@ namespace PDT.NecDisplay.EPI
 
         public override void ExecuteSwitch(object selector)
 		{
-            if (_PowerIsOn)
+            if (!(selector is Action switchInput)) return;
+
+            // Power feedback goes on as soon as the display acknowledges the power-on,
+            // so also wait out the warm-up before switching.
+            if (_PowerIsOn && !_IsWarmingUp)
             {
-                if (!(selector is Action switchInput)) return;
-
-
                 switchInput();
-
                 return;
             }
 
-            void handler(object sender, FeedbackEventArgs args)
-            {
-                if (_IsWarmingUp)
-                    return;
-
-                IsWarmingUpFeedback.OutputChange -= handler;
-
-
-                if (!(selector is Action switchInput)) return;
-                switchInput = selector as Action;                
-
-                switchInput();
-            }
-
-            IsWarmingUpFeedback.OutputChange += handler;
+            // Only the latest request is kept; it runs when the warm-up ends.
+            _pendingSwitch = switchInput;
 
             PowerOn();
 		}
