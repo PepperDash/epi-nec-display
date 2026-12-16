@@ -255,44 +255,12 @@ namespace PDT.NecDisplay.EPI
 
 			if (bytes[3] == _ID + 0x40)
 			{
-				if (bytes.Length > 20 && (bytes[9] == 0x32 && bytes[10] == 0x30 && bytes[11] == 0x30 && bytes[12] == 0x44 && bytes[13] == 0x36))
+				if (NecPowerFeedback.TryGetPowerIsOn(bytes, out var reportedOn))
 				{
-					switch (bytes[23])
+					if (NecPowerFeedback.ShouldApply(reportedOn, _IsWarmingUp, _IsCoolingDown))
 					{
-                        case 0x31:
-                            {
-                                _PowerIsOn = true;
-                                PowerIsOnFeedback.FireUpdate();
-                                break;
-                            }
-						case 0x32:
-							{
-								_PowerIsOn = false;
-								PowerIsOnFeedback.FireUpdate();
-								break;
-							}
-						case 0x34:
-							{
-								_PowerIsOn = false;
-								PowerIsOnFeedback.FireUpdate();
-								break;
-							}
-						default:
-							break;
-					}
-				}
-				else if (bytes.Length > 20 && (bytes[9] == 0x30 && bytes[10] == 0x43 && bytes[11] == 0x32 && bytes[12] == 0x30 && bytes[13] == 0x33))
-				{
-					switch (bytes[19])
-					{
-						case 0x31:
-							{
-								_PowerIsOn = true;
-								PowerIsOnFeedback.FireUpdate();
-								break;
-							}
-						default:
-							break;
+						_PowerIsOn = reportedOn;
+						PowerIsOnFeedback.FireUpdate();
 					}
 				}
 				else if (bytes.Length > 20 && (bytes[10] == 0x31 && bytes[11] == 0x31 && bytes[12] == 0x30 && bytes[13] == 0x36 ||
@@ -366,22 +334,23 @@ namespace PDT.NecDisplay.EPI
                 return;
             }
 
-            AppendChecksumAndSend(PowerOnCmd);
-			Poll();
-			
-			
+			// Warming up before the command goes out, so a standby report from the
+			// display mid-transition is ignored (NecPowerFeedback.ShouldApply).
 			_IsWarmingUp = true;
 			IsWarmingUpFeedback.FireUpdate();
-			// Fake power-up cycle
+
+            AppendChecksumAndSend(PowerOnCmd);
+
+			// Fake power-up cycle; poll once it ends to pick up the real state
 			WarmupTimer = new Timer(WarmupTime) { AutoReset = false };
 			WarmupTimer.Elapsed += (s, e) =>
 			{
                 this.LogInformation("Warmup complete");
 				_IsWarmingUp = false;
 				IsWarmingUpFeedback.FireUpdate();
+				Poll();
 			};
 			WarmupTimer.Start();
-			
 		}
 
 		public override void PowerOff()
@@ -402,18 +371,21 @@ namespace PDT.NecDisplay.EPI
             // appdebug 1
             // er off feedback, just override this and
 			// remove this check.
-            AppendChecksumAndSend(PowerOffCmd);
-			Poll();
-
+			// Cooling down before the command goes out, so an on report from the
+			// display mid-transition is ignored (NecPowerFeedback.ShouldApply).
 			_IsCoolingDown = true;
 			IsCoolingDownFeedback.FireUpdate();
-			// Fake cool-down cycle
+
+            AppendChecksumAndSend(PowerOffCmd);
+
+			// Fake cool-down cycle; poll once it ends to pick up the real state
 			CooldownTimer = new Timer(CooldownTime) { AutoReset = false };
 			CooldownTimer.Elapsed += (s, e) =>
 			{
                 this.LogInformation("Cooldown complete");
 				_IsCoolingDown = false;
 				IsCoolingDownFeedback.FireUpdate();
+				Poll();
 			};
 			CooldownTimer.Start();
 		}

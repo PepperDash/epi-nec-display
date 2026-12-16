@@ -24,4 +24,9 @@
     <!-- Ensures the plugin is built before tests run (no direct assembly reference) -->
     <ProjectReference Include="..\src\epi-nec-display.4Series.csproj" ReferenceOutputAssembly="false" />
   </ItemGroup>
+
+  <ItemGroup>
+    <!-- Dependency-free helper compiled in directly so its logic can run under test -->
+    <Compile Include="..\src\NecPowerFeedback.cs" Link="Linked\NecPowerFeedback.cs" />
+  </ItemGroup>
 </Project>
