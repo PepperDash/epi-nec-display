@@ -269,14 +269,12 @@ namespace PDT.NecDisplay.EPI
 						PowerIsOnFeedback.FireUpdate();
 					}
 				}
-				// The input value is read from bytes 14-23
-				else if (bytes.Length >= 24 && (bytes[10] == 0x31 && bytes[11] == 0x31 && bytes[12] == 0x30 && bytes[13] == 0x36 ||
-					bytes[10] == 0x30 && bytes[11] == 0x30 && bytes[12] == 0x36 && bytes[13] == 0x30))
+				else if (NecInputFeedback.TryGetInput(bytes, out var opCode, out var value))
 				{
-					// Compare the relevant portion of the response to the key for each input to find a match
+					// Match on operation code and current value; type and maximum vary by model
 					foreach (var input in Inputs.Items)
 					{
-						if (input.Key.Equals(Encoding.GetEncoding(28591).GetString(bytes, 14, 10)))
+						if (input.Value is NecInput necInput && necInput.MatchesReply(opCode, value))
 						{
 							input.Value.IsSelected = true;
 							Inputs.CurrentItem = input.Value.Name;

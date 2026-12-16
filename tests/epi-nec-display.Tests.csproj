@@ -26,7 +26,8 @@
   </ItemGroup>
 
   <ItemGroup>
-    <!-- Dependency-free helper compiled in directly so its logic can run under test -->
+    <!-- Dependency-free helpers compiled in directly so their logic can run under test -->
     <Compile Include="..\src\NecPowerFeedback.cs" Link="Linked\NecPowerFeedback.cs" />
+    <Compile Include="..\src\NecInputFeedback.cs" Link="Linked\NecInputFeedback.cs" />
   </ItemGroup>
 </Project>
