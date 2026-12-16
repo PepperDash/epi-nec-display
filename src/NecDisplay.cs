@@ -90,6 +90,7 @@ namespace PDT.NecDisplay.EPI
 
 		bool _PowerIsOn;
 		bool _IsWarmingUp;
+		Action _pendingSwitch;
 		bool _IsCoolingDown;
 		ushort _VolumeLevel;
 		string _CurrentInput;
@@ -253,55 +254,27 @@ namespace PDT.NecDisplay.EPI
 		{
 			var bytes = Encoding.GetEncoding(28591).GetBytes(args.Text);
 
+			// Too short to carry the source ID. A fragment like this shows up when a
+			// frame's checksum byte is 0x0D, which the gather treats as a delimiter.
+			if (bytes.Length < 4)
+				return;
+
 			if (bytes[3] == _ID + 0x40)
 			{
-				if (bytes.Length > 20 && (bytes[9] == 0x32 && bytes[10] == 0x30 && bytes[11] == 0x30 && bytes[12] == 0x44 && bytes[13] == 0x36))
+				if (NecPowerFeedback.TryGetPowerIsOn(bytes, out var reportedOn))
 				{
-					switch (bytes[23])
+					if (NecPowerFeedback.ShouldApply(reportedOn, _IsWarmingUp, _IsCoolingDown))
 					{
-                        case 0x31:
-                            {
-                                _PowerIsOn = true;
-                                PowerIsOnFeedback.FireUpdate();
-                                break;
-                            }
-						case 0x32:
-							{
-								_PowerIsOn = false;
-								PowerIsOnFeedback.FireUpdate();
-								break;
-							}
-						case 0x34:
-							{
-								_PowerIsOn = false;
-								PowerIsOnFeedback.FireUpdate();
-								break;
-							}
-						default:
-							break;
+						_PowerIsOn = reportedOn;
+						PowerIsOnFeedback.FireUpdate();
 					}
 				}
-				else if (bytes.Length > 20 && (bytes[9] == 0x30 && bytes[10] == 0x43 && bytes[11] == 0x32 && bytes[12] == 0x30 && bytes[13] == 0x33))
+				else if (NecInputFeedback.TryGetInput(bytes, out var opCode, out var value))
 				{
-					switch (bytes[19])
-					{
-						case 0x31:
-							{
-								_PowerIsOn = true;
-								PowerIsOnFeedback.FireUpdate();
-								break;
-							}
-						default:
-							break;
-					}
-				}
-				else if (bytes.Length > 20 && (bytes[10] == 0x31 && bytes[11] == 0x31 && bytes[12] == 0x30 && bytes[13] == 0x36 ||
-					bytes[10] == 0x30 && bytes[11] == 0x30 && bytes[12] == 0x36 && bytes[13] == 0x30))
-				{
-					// Compare the relevant portion of the response to the key for each input to find a match
+					// Match on operation code and current value; type and maximum vary by model
 					foreach (var input in Inputs.Items)
 					{
-						if (input.Key.Equals(Encoding.GetEncoding(28591).GetString(bytes, 14, 10)))
+						if (input.Value is NecInput necInput && necInput.MatchesReply(opCode, value))
 						{
 							input.Value.IsSelected = true;
 							Inputs.CurrentItem = input.Value.Name;
@@ -366,22 +339,29 @@ namespace PDT.NecDisplay.EPI
                 return;
             }
 
-            AppendChecksumAndSend(PowerOnCmd);
-			Poll();
-			
-			
+			// Warming up before the command goes out, so a standby report from the
+			// display mid-transition is ignored (NecPowerFeedback.ShouldApply).
 			_IsWarmingUp = true;
 			IsWarmingUpFeedback.FireUpdate();
-			// Fake power-up cycle
+
+            AppendChecksumAndSend(PowerOnCmd);
+
+			// Fake power-up cycle. When it ends, run the latest pending input switch
+			// (the input commands poll), or poll to pick up the real state.
 			WarmupTimer = new Timer(WarmupTime) { AutoReset = false };
 			WarmupTimer.Elapsed += (s, e) =>
 			{
                 this.LogInformation("Warmup complete");
 				_IsWarmingUp = false;
 				IsWarmingUpFeedback.FireUpdate();
+
+				var pendingSwitch = System.Threading.Interlocked.Exchange(ref _pendingSwitch, null);
+				if (pendingSwitch != null)
+					pendingSwitch();
+				else
+					Poll();
 			};
 			WarmupTimer.Start();
-			
 		}
 
 		public override void PowerOff()
@@ -402,18 +382,21 @@ namespace PDT.NecDisplay.EPI
             // appdebug 1
             // er off feedback, just override this and
 			// remove this check.
-            AppendChecksumAndSend(PowerOffCmd);
-			Poll();
-
+			// Cooling down before the command goes out, so an on report from the
+			// display mid-transition is ignored (NecPowerFeedback.ShouldApply).
 			_IsCoolingDown = true;
 			IsCoolingDownFeedback.FireUpdate();
-			// Fake cool-down cycle
+
+            AppendChecksumAndSend(PowerOffCmd);
+
+			// Fake cool-down cycle; poll once it ends to pick up the real state
 			CooldownTimer = new Timer(CooldownTime) { AutoReset = false };
 			CooldownTimer.Elapsed += (s, e) =>
 			{
                 this.LogInformation("Cooldown complete");
 				_IsCoolingDown = false;
 				IsCoolingDownFeedback.FireUpdate();
+				Poll();
 			};
 			CooldownTimer.Start();
 		}
@@ -550,33 +533,25 @@ namespace PDT.NecDisplay.EPI
 
         public override void ExecuteSwitch(object selector)
 		{
-            if (_PowerIsOn)
+            if (!(selector is Action switchInput)) return;
+
+            // Power feedback goes on as soon as the display acknowledges the power-on,
+            // so also wait out the warm-up before switching.
+            if (_PowerIsOn && !_IsWarmingUp)
             {
-                if (!(selector is Action switchInput)) return;
-
-
                 switchInput();
-
                 return;
             }
 
-            void handler(object sender, FeedbackEventArgs args)
-            {
-                if (_IsWarmingUp)
-                    return;
-
-                IsWarmingUpFeedback.OutputChange -= handler;
-
-
-                if (!(selector is Action switchInput)) return;
-                switchInput = selector as Action;                
-
-                switchInput();
-            }
-
-            IsWarmingUpFeedback.OutputChange += handler;
+            // Only the latest request is kept; it runs when the warm-up ends.
+            _pendingSwitch = switchInput;
 
             PowerOn();
+
+            // PowerOn refuses during a cool-down. Drop the request rather than
+            // leave it to run on some later power-on.
+            if (!_IsWarmingUp)
+                _pendingSwitch = null;
 		}
 
 		void SetVolume(ushort level)
