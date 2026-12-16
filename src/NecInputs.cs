@@ -62,7 +62,22 @@ namespace PDT.NecDisplay.EPI
             Name = name;
             _parent = parent;
             _command = command;
+
+            if (NecInputFeedback.TryGetCommandTarget(command, out var opCode, out var value))
+            {
+                _opCode = opCode;
+                _value = value;
+            }
         }
+
+        private readonly string _opCode;
+        private readonly string _value;
+
+        /// <summary>
+        /// True when an input reply's operation code and current value are the ones this input's command sets.
+        /// </summary>
+        public bool MatchesReply(string opCode, string value) =>
+            _opCode != null && _opCode == opCode && _value == value;
 
         public string Key { get; private set; }
         public string Name { get; private set; }
@@ -87,6 +102,7 @@ namespace PDT.NecDisplay.EPI
         public void Select()
         {
             _parent.AppendChecksumAndSend(_command);
+            _parent.Poll();
         }
     }
 }
